@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   CornerUpLeft,
   Edit2,
@@ -96,10 +96,12 @@ const htmlToMarkdown = (html) => {
   }
 };
 
-export default function ChatInput({
+function ChatInput({
   composerText,
   setComposerText,
   selectedFiles = [],
+  filePreviews = [],
+  formatFileSize,
   replyingTo,
   setReplyingTo,
   editingMessage,
@@ -113,18 +115,25 @@ export default function ChatInput({
   getDisplayName,
   onSendMessage,
   onFilesSelected,
+  onFilesDropped,
   onRemoveFile,
   emitTyping,
   priority = "standard",
   setPriority,
   groupMembers = [],
+  disabled = false,
 }) {
   const typingTimerRef = useRef(null);
   const emitTypingRef = useRef(emitTyping);
+  const dragDepthRef = useRef(0);
   const [mentionFilter, setMentionFilter] = useState(null);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const safeFiles = Array.isArray(selectedFiles)
     ? selectedFiles
+    : [];
+  const safePreviews = Array.isArray(filePreviews)
+    ? filePreviews
     : [];
 
   const safeEmojiPalette = Array.isArray(emojiPalette)
@@ -186,7 +195,7 @@ export default function ChatInput({
     typingTimerRef.current = setTimeout(() => {
       emitTypingRef.current?.(false);
       typingTimerRef.current = null;
-    }, 1500);
+    }, 2500);
 
     return () => {
       if (typingTimerRef.current) {
@@ -366,6 +375,30 @@ export default function ChatInput({
     const clipboardData = event.clipboardData;
     if (!clipboardData) return;
 
+    const pastedFiles = [];
+    if (clipboardData.files && clipboardData.files.length > 0) {
+      for (const file of clipboardData.files) {
+        if (file) pastedFiles.push(file);
+      }
+    } else if (clipboardData.items && clipboardData.items.length > 0) {
+      for (const item of clipboardData.items) {
+        if (item.kind === "file") {
+          const file = item.getAsFile();
+          if (file) pastedFiles.push(file);
+        }
+      }
+    }
+
+    if (pastedFiles.length > 0) {
+      event.preventDefault();
+      if (typeof onFilesDropped === "function") {
+        onFilesDropped(pastedFiles);
+      } else {
+        onFilesSelected?.({ target: { files: pastedFiles, value: "" } });
+      }
+      return;
+    }
+
     const html = clipboardData.getData("text/html");
     if (
       html &&
@@ -520,8 +553,63 @@ export default function ChatInput({
         ? "Message"
         : "Attachment";
 
+  const handleDragEnter = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current += 1;
+    if (event.dataTransfer?.types?.includes("Files")) {
+      setIsDraggingOver(true);
+    }
+  };
+
+  const handleDragOver = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "copy";
+    }
+  };
+
+  const handleDragLeave = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingOver(false);
+    }
+  };
+
+  const handleDropFiles = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDraggingOver(false);
+
+    const droppedFiles = Array.from(event.dataTransfer?.files || []);
+    if (!droppedFiles.length) return;
+
+    if (typeof onFilesDropped === "function") {
+      onFilesDropped(droppedFiles);
+    } else {
+      onFilesSelected?.({ target: { files: droppedFiles, value: "" } });
+    }
+  };
+
   return (
-    <div className="relative shrink-0 border-t border-gray-200 bg-white px-3 py-2 sm:px-4">
+    <div
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDropFiles}
+      className={`relative shrink-0 border-t border-gray-200 bg-white px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:px-4 transition ${
+        isDraggingOver ? "bg-indigo-50/70 ring-2 ring-inset ring-[#5B5FC7]" : ""
+      }`}
+    >
+      {isDraggingOver && (
+        <div className="pointer-events-none absolute inset-1.5 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-[#5B5FC7] bg-indigo-50/90 text-xs font-bold text-[#5B5FC7]">
+          Drop files or images to attach
+        </div>
+      )}
       {replyingTo && (
         <div className="mb-2 flex min-w-0 items-center justify-between rounded-lg border border-indigo-100 bg-indigo-50 px-3 py-2 text-xs">
           <div className="flex min-w-0 items-center gap-2">
@@ -572,30 +660,58 @@ export default function ChatInput({
 
       {safeFiles.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-2 rounded-lg border border-gray-200 bg-gray-50 p-2">
-          {safeFiles.map((file, index) => (
-            <div
-              key={`${file.name || "file"}-${file.size || 0}-${index}`}
-              className="flex max-w-full items-center gap-2 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs shadow-sm"
-            >
-              <FileText
-                size={14}
-                className="shrink-0 text-[#5B5FC7]"
-              />
+          {safeFiles.map((file, index) => {
+            const preview = safePreviews[index];
+            const isImage = Boolean(
+              preview?.url &&
+                (file.type?.startsWith("image/") || preview.type?.startsWith("image/"))
+            );
+            const sizeLabel =
+              typeof formatFileSize === "function"
+                ? formatFileSize(file.size)
+                : file.size
+                  ? `${Math.max(1, Math.round(file.size / 1024))} KB`
+                  : "";
 
-              <span className="max-w-[160px] truncate font-medium text-gray-700">
-                {file.name || "Attachment"}
-              </span>
-
-              <button
-                type="button"
-                onClick={() => onRemoveFile?.(index)}
-                className="rounded p-0.5 text-gray-400 hover:text-red-600"
-                aria-label={`Remove ${file.name || "attachment"}`}
+            return (
+              <div
+                key={`${file.name || "file"}-${file.size || 0}-${index}`}
+                className="flex max-w-full items-center gap-2 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs shadow-sm"
               >
-                <X size={13} />
-              </button>
-            </div>
-          ))}
+                {isImage ? (
+                  <img
+                    src={preview.url}
+                    alt={file.name || "Preview"}
+                    className="h-9 w-9 shrink-0 rounded-md object-cover border border-gray-100"
+                  />
+                ) : (
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-indigo-50 text-[#5B5FC7]">
+                    <FileText size={16} />
+                  </div>
+                )}
+
+                <div className="min-w-0">
+                  <p className="max-w-[140px] truncate font-medium text-gray-700 leading-tight">
+                    {file.name || "Attachment"}
+                  </p>
+                  {sizeLabel && (
+                    <span className="inline-block rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-500 mt-0.5">
+                      {sizeLabel}
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onRemoveFile?.(index)}
+                  className="rounded p-0.5 text-gray-400 hover:text-red-600"
+                  aria-label={`Remove ${file.name || "attachment"}`}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -765,6 +881,7 @@ export default function ChatInput({
         <textarea
           ref={textareaRef}
           rows={1}
+          disabled={disabled}
           value={safeText}
           onChange={handleTextChange}
           onBlur={stopTyping}
@@ -774,7 +891,7 @@ export default function ChatInput({
             editingMessage ? "Edit a message" : "Type a message"
           }
           aria-label="Type a message"
-          className="max-h-28 min-h-[30px] min-w-0 flex-1 bg-transparent py-1.5 text-[15px] leading-5 text-gray-900 placeholder:text-gray-500 outline-none focus:outline-none focus:ring-0 focus:border-transparent border-0 ring-0 shadow-none resize-none overflow-y-hidden"
+          className="max-h-28 min-h-[30px] min-w-0 flex-1 bg-transparent py-1.5 text-[15px] leading-5 text-gray-900 placeholder:text-gray-500 outline-none focus:outline-none focus:ring-0 focus:border-transparent border-0 ring-0 shadow-none resize-none overflow-y-hidden disabled:opacity-60"
         />
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -854,3 +971,5 @@ export default function ChatInput({
     </div>
   );
 }
+
+export default memo(ChatInput);

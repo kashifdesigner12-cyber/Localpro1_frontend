@@ -17,6 +17,8 @@ import ChatMessageArea from "./components/ChatMessageArea";
 import ChatInput from "./components/ChatInput";
 
 const QUICK_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🎉", "🔥"];
+const EMPTY_ARRAY = [];
+const EMPTY_MAP = new Map();
 
 const EMOJI_PALETTE = [
   "👍", "❤️", "😂", "😮", "😢", "🎉", "🔥", "👏",
@@ -196,19 +198,23 @@ const mergeMessages = (existing = [], incoming = []) => {
       result[index] = {
         ...result[index],
         ...incomingMessage,
+        status: incomingMessage.status || "delivered",
         isOptimistic: false,
         sendFailed: false,
+        sendError: undefined,
       };
     } else {
       result.push(incomingMessage);
     }
   });
 
-  return result.sort(
-    (a, b) =>
+  return result.sort((a, b) => {
+    const diff =
       new Date(a.createdAt || 0).getTime() -
-      new Date(b.createdAt || 0).getTime()
-  );
+      new Date(b.createdAt || 0).getTime();
+    if (diff !== 0) return diff;
+    return getEntityId(a._id || a.id).localeCompare(getEntityId(b._id || b.id));
+  });
 };
 
 export default function ChatPage({ user }) {
@@ -289,7 +295,11 @@ export default function ChatPage({ user }) {
   const [searchQuery, setSearchQuery] = useState("");
 
   const [onlineUserIds, setOnlineUserIds] = useState(new Set());
-  const [typingUsers, setTypingUsers] = useState(new Map());
+  const [typingUsersByConv, setTypingUsersByConv] = useState(() => new Map());
+  const [socketConnected, setSocketConnected] = useState(true);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const [newMessagesBelow, setNewMessagesBelow] = useState(0);
 
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
   const [groupName, setGroupName] = useState("");
@@ -367,6 +377,15 @@ export default function ChatPage({ user }) {
   const previewUrlsRef = useRef(new Set());
   const selectedFilesRef = useRef([]);
   const filePreviewsRef = useRef([]);
+  const messagesRef = useRef([]);
+  const isNearBottomRef = useRef(true);
+  const hasConnectedOnceRef = useRef(false);
+  const nextCursorRef = useRef({ before: null, beforeId: null });
+  const loadingOlderRef = useRef(false);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     myUserIdRef.current = myUserId;
@@ -698,23 +717,68 @@ export default function ChatPage({ user }) {
     socketRef.current = socket;
 
     socket.on("connect", () => {
+      setSocketConnected(true);
       const currentId = myUserIdRef.current || getEntityId(userRef.current);
       if (currentId) {
         socket.emit("join", currentId);
       }
+      socket.emit("presence:request");
+
       const activeId = getEntityId(activeConvRef.current);
       if (activeId) {
         socket.emit("join_conversation", activeId);
       }
+
+      if (hasConnectedOnceRef.current) {
+        api.get("/chats/conversations")
+          .then((res) => {
+            if (Array.isArray(res.data?.conversations)) {
+              setConversations(res.data.conversations);
+            }
+          })
+          .catch(() => {});
+
+        if (activeId && isValidObjectId(activeId)) {
+          const confirmedMessages = (messagesRef.current || []).filter(
+            (m) => !m.isOptimistic && !m.sendFailed && m.createdAt
+          );
+          const latestTimestamp = confirmedMessages.length
+            ? confirmedMessages[confirmedMessages.length - 1].createdAt
+            : null;
+
+          api.get(`/chats/${activeId}/messages`, {
+            params: latestTimestamp
+              ? { after: latestTimestamp, limit: 100 }
+              : { limit: 50 },
+          })
+            .then((res) => {
+              const missed = Array.isArray(res.data?.messages)
+                ? res.data.messages
+                : [];
+              if (missed.length > 0 && messageConversationRef.current === activeId) {
+                setMessages((previous) => mergeMessages(previous, missed));
+                if (isNearBottomRef.current) {
+                  requestAnimationFrame(() => scrollToBottom("smooth"));
+                }
+                api.post(`/chats/${activeId}/read`).catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }
+      }
+
+      hasConnectedOnceRef.current = true;
     });
 
     socket.on("disconnect", (reason) => {
+      setSocketConnected(false);
       if (reason !== "io client disconnect") {
         console.warn("[CHAT SOCKET] Disconnected:", reason);
       }
     });
 
     socket.on("connect_error", (error) => {
+      setSocketConnected(false);
       console.warn("[CHAT SOCKET] Connection error:", error.message);
     });
 
@@ -758,11 +822,6 @@ export default function ChatPage({ user }) {
     socket.on("chat:typing", (payload = {}) => {
       const conversationId = getEntityId(payload.conversationId);
       const typingUserId = getEntityId(payload.userId);
-      const activeId = String(
-        activeConvRef.current?._id ||
-        activeConvRef.current?.id ||
-        ""
-      );
       const currentUserId = String(
         userRef.current?._id ||
         userRef.current?.id ||
@@ -770,21 +829,24 @@ export default function ChatPage({ user }) {
         ""
       );
 
-      if (
-        conversationId !== activeId ||
-        !typingUserId ||
-        typingUserId === currentUserId
-      ) {
+      if (!conversationId || !typingUserId || typingUserId === currentUserId) {
         return;
       }
 
-      setTypingUsers((previous) => {
+      setTypingUsersByConv((previous) => {
         const next = new Map(previous);
+        const convMap = new Map(next.get(conversationId) || []);
 
         if (payload.isTyping) {
-          next.set(typingUserId, Date.now());
+          convMap.set(typingUserId, Date.now());
+          next.set(conversationId, convMap);
         } else {
-          next.delete(typingUserId);
+          convMap.delete(typingUserId);
+          if (convMap.size > 0) {
+            next.set(conversationId, convMap);
+          } else {
+            next.delete(conversationId);
+          }
         }
 
         return next;
@@ -824,6 +886,22 @@ export default function ChatPage({ user }) {
 
       if (!incomingConversationId) return;
 
+      if (senderId) {
+        setTypingUsersByConv((previous) => {
+          const convMap = previous.get(incomingConversationId);
+          if (!convMap || !convMap.has(senderId)) return previous;
+          const next = new Map(previous);
+          const updatedConvMap = new Map(convMap);
+          updatedConvMap.delete(senderId);
+          if (updatedConvMap.size > 0) {
+            next.set(incomingConversationId, updatedConvMap);
+          } else {
+            next.delete(incomingConversationId);
+          }
+          return next;
+        });
+      }
+
       const isMe = Boolean(senderId && senderId === currentUserId);
       const isViewingActive = Boolean(activeId && incomingConversationId === activeId);
 
@@ -836,9 +914,14 @@ export default function ChatPage({ user }) {
           });
         }
 
-        window.setTimeout(() => {
-          scrollToBottom("smooth");
-        }, 10);
+        if (isMe || isNearBottomRef.current) {
+          setNewMessagesBelow(0);
+          requestAnimationFrame(() => {
+            scrollToBottom("smooth");
+          });
+        } else {
+          setNewMessagesBelow((count) => count + 1);
+        }
       }
 
       if (!isMe) {
@@ -1287,9 +1370,15 @@ export default function ChatPage({ user }) {
       if (!conversationId || !isValidObjectId(conversationId)) return;
 
       messageConversationRef.current = conversationId;
+      nextCursorRef.current = { before: null, beforeId: null };
+      setHasMoreMessages(false);
+      setNewMessagesBelow(0);
+      isNearBottomRef.current = true;
 
       try {
-        const response = await api.get(`/chats/${conversationId}/messages`);
+        const response = await api.get(`/chats/${conversationId}/messages`, {
+          params: { limit: 50 },
+        });
         const fetchedMessages = Array.isArray(response.data?.messages)
           ? response.data.messages
           : response.data?.data || [];
@@ -1302,15 +1391,23 @@ export default function ChatPage({ user }) {
           currentActiveId === conversationId ||
           messageConversationRef.current === conversationId
         ) {
+          setHasMoreMessages(Boolean(response.data?.hasMore));
+          nextCursorRef.current = {
+            before:
+              response.data?.nextCursor || fetchedMessages[0]?.createdAt || null,
+            beforeId:
+              response.data?.nextBeforeId || fetchedMessages[0]?._id || null,
+          };
+
           setMessages((previous) =>
             mergeMessages(
               previous.filter((m) => m.isOptimistic),
               fetchedMessages
             )
           );
-          setTimeout(() => {
+          requestAnimationFrame(() => {
             scrollToBottom("auto");
-          }, 30);
+          });
         }
 
         api.post(`/chats/${conversationId}/read`).catch(() => {});
@@ -1320,6 +1417,62 @@ export default function ChatPage({ user }) {
     },
     [scrollToBottom]
   );
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    const conversationId = getEntityId(activeConvRef.current);
+    if (
+      !conversationId ||
+      !isValidObjectId(conversationId) ||
+      loadingOlderRef.current
+    ) {
+      return;
+    }
+
+    const { before, beforeId } = nextCursorRef.current;
+    if (!before) {
+      setHasMoreMessages(false);
+      return;
+    }
+
+    loadingOlderRef.current = true;
+    setLoadingOlderMessages(true);
+
+    try {
+      const response = await api.get(`/chats/${conversationId}/messages`, {
+        params: {
+          before,
+          ...(beforeId ? { beforeId } : {}),
+          limit: 50,
+        },
+      });
+
+      const olderMessages = Array.isArray(response.data?.messages)
+        ? response.data.messages
+        : [];
+
+      if (messageConversationRef.current !== conversationId) {
+        return;
+      }
+
+      setHasMoreMessages(Boolean(response.data?.hasMore));
+      if (olderMessages.length > 0) {
+        nextCursorRef.current = {
+          before:
+            response.data?.nextCursor || olderMessages[0]?.createdAt || null,
+          beforeId:
+            response.data?.nextBeforeId || olderMessages[0]?._id || null,
+        };
+        setMessages((previous) => mergeMessages(previous, olderMessages));
+      } else {
+        setHasMoreMessages(false);
+      }
+    } catch (error) {
+      console.error("[CHAT] Failed to load older messages:", error);
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlderMessages(false);
+    }
+  }, []);
 
   // Select a conversation
   const handleSelectConversation = useCallback(
@@ -1342,6 +1495,9 @@ export default function ChatPage({ user }) {
 
       if (previousActiveId !== conversationId) {
         setMessages([]);
+        setHasMoreMessages(false);
+        setNewMessagesBelow(0);
+        nextCursorRef.current = { before: null, beforeId: null };
       }
 
       setComposerText("");
@@ -1349,7 +1505,6 @@ export default function ChatPage({ user }) {
       setEditingMessage(null);
       setSelectedFiles([]);
       setFilePreviews([]);
-      setTypingUsers(new Map());
       setShowInputEmojiPicker(false);
       setMessagePriority("standard");
 
@@ -1361,14 +1516,23 @@ export default function ChatPage({ user }) {
         )
       );
 
-      loadMessagesForConversation(conversationId);
-
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
     },
-    [releasePreviews, loadMessagesForConversation]
+    [releasePreviews]
   );
+
+  const handleBackToList = useCallback(() => {
+    activeConvRef.current = null;
+    messageConversationRef.current = "";
+    setActiveConversation(null);
+    setMessages([]);
+    setNewMessagesBelow(0);
+    setReplyingTo(null);
+    setEditingMessage(null);
+    localStorage.removeItem("localpro_last_active_conv");
+  }, []);
 
   useEffect(() => {
     handleSelectConversationRef.current = handleSelectConversation;
@@ -1399,9 +1563,8 @@ export default function ChatPage({ user }) {
 
       const convToSelect = targetConv || { _id: conversationId };
       handleSelectConversation(convToSelect);
-      loadMessagesForConversation(conversationId);
     },
-    [handleSelectConversation, loadMessagesForConversation]
+    [handleSelectConversation]
   );
 
   useEffect(() => {
@@ -1456,37 +1619,45 @@ export default function ChatPage({ user }) {
     socket.emit("chat:typing", { conversationId, isTyping });
   }, []);
 
-  // Auto-expire typing indicator after 3.5 seconds of silence
+  // Auto-expire typing indicator after 2.5 seconds of silence
   useEffect(() => {
-    if (!typingUsers.size) return undefined;
+    if (!typingUsersByConv.size) return undefined;
     const interval = setInterval(() => {
       const now = Date.now();
       let changed = false;
       const next = new Map();
-      typingUsers.forEach((timestamp, uid) => {
-        if (now - timestamp < 3500) next.set(uid, timestamp);
-        else changed = true;
+
+      typingUsersByConv.forEach((convMap, convId) => {
+        const filtered = new Map();
+        convMap.forEach((timestamp, uid) => {
+          if (now - timestamp < 2500) {
+            filtered.set(uid, timestamp);
+          } else {
+            changed = true;
+          }
+        });
+        if (filtered.size > 0) {
+          next.set(convId, filtered);
+        } else if (convMap.size > 0) {
+          changed = true;
+        }
       });
-      if (changed) setTypingUsers(next);
-    }, 1000);
+
+      if (changed) {
+        setTypingUsersByConv(next);
+      }
+    }, 800);
     return () => clearInterval(interval);
-  }, [typingUsers]);
+  }, [typingUsersByConv]);
 
-  // Files selection
-  const handleFilesSelected = useCallback((event) => {
-    const input = event.target;
-    const incomingFiles = Array.from(input.files || []);
-
+  const appendSelectedFiles = useCallback((incomingFiles = []) => {
     if (!incomingFiles.length) return;
 
     const currentFiles = selectedFilesRef.current;
     const availableSlots = Math.max(0, 5 - currentFiles.length);
     const acceptedFiles = incomingFiles.slice(0, availableSlots);
 
-    if (!acceptedFiles.length) {
-      input.value = "";
-      return;
-    }
+    if (!acceptedFiles.length) return;
 
     const newPreviews = acceptedFiles.map((file) => {
       let url = null;
@@ -1515,9 +1686,25 @@ export default function ChatPage({ user }) {
 
     setSelectedFiles(nextFiles);
     setFilePreviews(nextPreviews);
-
-    input.value = "";
   }, []);
+
+  // Files selection
+  const handleFilesSelected = useCallback(
+    (event) => {
+      const input = event.target;
+      const incomingFiles = Array.from(input?.files || []);
+      appendSelectedFiles(incomingFiles);
+      if (input) input.value = "";
+    },
+    [appendSelectedFiles]
+  );
+
+  const handleFilesDropped = useCallback(
+    (droppedFiles) => {
+      appendSelectedFiles(Array.from(droppedFiles || []));
+    },
+    [appendSelectedFiles]
+  );
 
   const removeFile = useCallback((index) => {
     const currentPreviews = filePreviewsRef.current;
@@ -1547,247 +1734,314 @@ export default function ChatPage({ user }) {
     }
   }, []);
 
-  // Send message
-  const handleSendMessage = async (event) => {
-    event?.preventDefault?.();
+  // Send message (non-blocking for instant rapid-fire messaging)
+  const dispatchMessageUpload = useCallback(
+    async ({
+      conversationId,
+      clientMsgId,
+      textToSend,
+      filesToSend = [],
+      previewsToSend = [],
+      replyToId = null,
+      priorityToSend = "standard",
+    }) => {
+      const formData = new FormData();
+      formData.append("conversationId", conversationId);
+      formData.append("clientMsgId", clientMsgId);
 
-    const conversationId = getEntityId(activeConvRef.current);
+      if (textToSend) formData.append("text", textToSend);
+      if (replyToId) formData.append("replyTo", replyToId);
+      if (priorityToSend && priorityToSend !== "standard") {
+        formData.append("priority", priorityToSend);
+      }
 
-    if (!conversationId || !isValidObjectId(conversationId)) {
-      return;
-    }
-
-    if (sendingRef.current.has(conversationId)) return;
-
-    const textToSend = composerText.trim();
-    const filesToSend = [...selectedFilesRef.current];
-
-    if (!textToSend && filesToSend.length === 0) return;
-
-    if (editingMessage) {
-      const messageId = getEntityId(editingMessage);
-
-      if (!textToSend || !messageId) return;
-
-      sendingRef.current.add(conversationId);
-
-      const originalMessage = editingMessage;
-
-      setComposerText("");
-      setEditingMessage(null);
+      filesToSend.forEach((file) => {
+        formData.append("attachments", file);
+      });
 
       try {
-        const response = await api.put(
-          `/chats/messages/${messageId}`,
-          { text: textToSend }
-        );
+        const response = await api.post("/chats/messages", formData);
 
-        const updatedMessage =
+        const serverMessage =
           response.data?.message ||
           response.data?.data?.message;
 
-        if (messageConversationRef.current === conversationId) {
+        if (serverMessage) {
+          setMessages((previous) => {
+            if (messageConversationRef.current !== conversationId) {
+              return previous;
+            }
+
+            return mergeMessages(previous, [serverMessage]);
+          });
+
+          setConversations((previous) =>
+            previous.map((conversation) =>
+              getEntityId(conversation) === conversationId
+                ? {
+                    ...conversation,
+                    lastMessage: serverMessage,
+                    lastMessageAt:
+                      serverMessage.createdAt ||
+                      conversation.lastMessageAt,
+                  }
+                : conversation
+            )
+          );
+
+          releasePreviews(previewsToSend);
+        } else {
           setMessages((previous) =>
             previous.map((message) =>
-              getEntityId(message) === messageId
-                ? updatedMessage || {
+              message.clientMsgId === clientMsgId
+                ? {
                     ...message,
-                    text: textToSend,
-                    isEdited: true,
-                    editedAt: new Date().toISOString(),
+                    status: "failed",
+                    isOptimistic: false,
+                    sendFailed: true,
+                    sendError:
+                      "Server response did not contain the saved message.",
                   }
                 : message
             )
           );
         }
       } catch (error) {
-        if (messageConversationRef.current === conversationId) {
-          setComposerText(textToSend);
-          setEditingMessage(originalMessage);
-        }
+        console.error("[CHAT] Message send failed:", error);
 
-        console.error("[CHAT] Message edit failed:", error);
-      } finally {
-        sendingRef.current.delete(conversationId);
-      }
-
-      return;
-    }
-
-    sendingRef.current.add(conversationId);
-
-    const priorityToSend = messagePriority;
-    const currentReply = replyingTo;
-    const previewsToSend = [...filePreviewsRef.current];
-
-    selectedFilesRef.current = [];
-    filePreviewsRef.current = [];
-
-    setComposerText("");
-    setReplyingTo(null);
-    setSelectedFiles([]);
-    setFilePreviews([]);
-    setShowInputEmojiPicker(false);
-    setMessagePriority("standard");
-
-    emitTyping(false);
-    textareaRef.current?.focus();
-
-    const clientMsgId =
-      typeof crypto !== "undefined" && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `cmsg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-
-    const optimisticMessage = {
-      _id: `temp-${clientMsgId}`,
-      clientMsgId,
-      conversation: conversationId,
-      sender: user,
-      text: textToSend,
-      attachments: filesToSend.map((file, index) => ({
-        name: file.name,
-        path: previewsToSend[index]?.url || "",
-        type: file.type,
-        size: file.size,
-      })),
-      replyTo: currentReply,
-      priority: priorityToSend,
-      reactions: [],
-      readBy: [getEntityId(user)],
-      createdAt: new Date().toISOString(),
-      isOptimistic: true,
-      sendFailed: false,
-    };
-
-    setMessages((previous) => {
-      if (messageConversationRef.current !== conversationId) {
-        return previous;
-      }
-
-      return mergeMessages(previous, [optimisticMessage]);
-    });
-
-    window.setTimeout(() => {
-      if (messageConversationRef.current === conversationId) {
-        scrollToBottom("smooth");
-      }
-    }, 10);
-
-    setConversations((previous) => {
-      let found = false;
-      const updated = previous.map((conversation) => {
-        if (getEntityId(conversation) === conversationId) {
-          found = true;
-          return {
-            ...conversation,
-            lastMessage: optimisticMessage,
-            lastMessageAt: optimisticMessage.createdAt,
-          };
-        }
-        return conversation;
-      });
-
-      if (!found && activeConvRef.current) {
-        updated.unshift({
-          ...activeConvRef.current,
-          lastMessage: optimisticMessage,
-          lastMessageAt: optimisticMessage.createdAt,
-        });
-      }
-
-      return updated.sort(
-        (a, b) =>
-          new Date(b.lastMessageAt || 0).getTime() -
-          new Date(a.lastMessageAt || 0).getTime()
-      );
-    });
-
-    const formData = new FormData();
-
-    formData.append("conversationId", conversationId);
-    formData.append("clientMsgId", clientMsgId);
-
-    if (textToSend) formData.append("text", textToSend);
-
-    if (currentReply?._id) {
-      formData.append("replyTo", currentReply._id);
-    }
-
-    if (priorityToSend && priorityToSend !== "standard") {
-      formData.append("priority", priorityToSend);
-    }
-
-    filesToSend.forEach((file) => {
-      formData.append("attachments", file);
-    });
-
-    try {
-      const response = await api.post("/chats/messages", formData);
-
-      const serverMessage =
-        response.data?.message ||
-        response.data?.data?.message;
-
-      if (serverMessage) {
-        setMessages((previous) => {
-          if (messageConversationRef.current !== conversationId) {
-            return previous;
-          }
-
-          return mergeMessages(previous, [serverMessage]);
-        });
-
-        setConversations((previous) =>
-          previous.map((conversation) =>
-            getEntityId(conversation) === conversationId
-              ? {
-                  ...conversation,
-                  lastMessage: serverMessage,
-                  lastMessageAt:
-                    serverMessage.createdAt ||
-                    conversation.lastMessageAt,
-                }
-              : conversation
-          )
-        );
-
-        releasePreviews(previewsToSend);
-      } else {
         setMessages((previous) =>
           previous.map((message) =>
             message.clientMsgId === clientMsgId
               ? {
                   ...message,
+                  status: "failed",
+                  isOptimistic: false,
                   sendFailed: true,
                   sendError:
-                    "Server response did not contain the saved message.",
+                    error.response?.data?.message ||
+                    error.message ||
+                    "Message could not be sent. Please try again.",
                 }
               : message
           )
         );
       }
-    } catch (error) {
-      console.error("[CHAT] Message send failed:", error);
+    },
+    [releasePreviews]
+  );
+
+  const handleSendMessage = useCallback(
+    async (event) => {
+      event?.preventDefault?.();
+
+      const conversationId = getEntityId(activeConvRef.current);
+
+      if (!conversationId || !isValidObjectId(conversationId)) {
+        return;
+      }
+
+      const textToSend = composerText.trim();
+      const filesToSend = [...selectedFilesRef.current];
+
+      if (!textToSend && filesToSend.length === 0) return;
+
+      if (editingMessage) {
+        if (sendingRef.current.has(conversationId)) return;
+        const messageId = getEntityId(editingMessage);
+
+        if (!textToSend || !messageId) return;
+
+        sendingRef.current.add(conversationId);
+
+        const originalMessage = editingMessage;
+
+        setComposerText("");
+        setEditingMessage(null);
+
+        try {
+          const response = await api.put(
+            `/chats/messages/${messageId}`,
+            { text: textToSend }
+          );
+
+          const updatedMessage =
+            response.data?.message ||
+            response.data?.data?.message;
+
+          if (messageConversationRef.current === conversationId) {
+            setMessages((previous) =>
+              previous.map((message) =>
+                getEntityId(message) === messageId
+                  ? updatedMessage || {
+                      ...message,
+                      text: textToSend,
+                      isEdited: true,
+                      editedAt: new Date().toISOString(),
+                    }
+                  : message
+              )
+            );
+          }
+        } catch (error) {
+          if (messageConversationRef.current === conversationId) {
+            setComposerText(textToSend);
+            setEditingMessage(originalMessage);
+          }
+
+          console.error("[CHAT] Message edit failed:", error);
+        } finally {
+          sendingRef.current.delete(conversationId);
+        }
+
+        return;
+      }
+
+      const priorityToSend = messagePriority;
+      const currentReply = replyingTo;
+      const previewsToSend = [...filePreviewsRef.current];
+
+      selectedFilesRef.current = [];
+      filePreviewsRef.current = [];
+
+      setComposerText("");
+      setReplyingTo(null);
+      setSelectedFiles([]);
+      setFilePreviews([]);
+      setShowInputEmojiPicker(false);
+      setMessagePriority("standard");
+
+      emitTyping(false);
+      textareaRef.current?.focus();
+
+      const clientMsgId =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `cmsg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+      const optimisticMessage = {
+        _id: `temp-${clientMsgId}`,
+        clientMsgId,
+        conversation: conversationId,
+        sender: user,
+        text: textToSend,
+        attachments: filesToSend.map((file, index) => ({
+          name: file.name,
+          path: previewsToSend[index]?.url || "",
+          type: file.type,
+          size: file.size,
+        })),
+        replyTo: currentReply,
+        priority: priorityToSend,
+        reactions: [],
+        readBy: [getEntityId(user)],
+        createdAt: new Date().toISOString(),
+        status: "sending",
+        isOptimistic: true,
+        sendFailed: false,
+        _retryFiles: filesToSend,
+      };
+
+      setMessages((previous) => {
+        if (messageConversationRef.current !== conversationId) {
+          return previous;
+        }
+
+        return mergeMessages(previous, [optimisticMessage]);
+      });
+
+      isNearBottomRef.current = true;
+      setNewMessagesBelow(0);
+      requestAnimationFrame(() => {
+        if (messageConversationRef.current === conversationId) {
+          scrollToBottom("smooth");
+        }
+      });
+
+      setConversations((previous) => {
+        let found = false;
+        const updated = previous.map((conversation) => {
+          if (getEntityId(conversation) === conversationId) {
+            found = true;
+            return {
+              ...conversation,
+              lastMessage: optimisticMessage,
+              lastMessageAt: optimisticMessage.createdAt,
+            };
+          }
+          return conversation;
+        });
+
+        if (!found && activeConvRef.current) {
+          updated.unshift({
+            ...activeConvRef.current,
+            lastMessage: optimisticMessage,
+            lastMessageAt: optimisticMessage.createdAt,
+          });
+        }
+
+        return updated.sort(
+          (a, b) =>
+            new Date(b.lastMessageAt || 0).getTime() -
+            new Date(a.lastMessageAt || 0).getTime()
+        );
+      });
+
+      await dispatchMessageUpload({
+        conversationId,
+        clientMsgId,
+        textToSend,
+        filesToSend,
+        previewsToSend,
+        replyToId: currentReply?._id || null,
+        priorityToSend,
+      });
+    },
+    [
+      composerText,
+      editingMessage,
+      messagePriority,
+      replyingTo,
+      emitTyping,
+      user,
+      scrollToBottom,
+      dispatchMessageUpload,
+    ]
+  );
+
+  const handleRetryMessage = useCallback(
+    async (failedMsg) => {
+      if (!failedMsg?.clientMsgId) return;
+      const conversationId = getEntityId(
+        failedMsg.conversation || activeConvRef.current
+      );
+      if (!conversationId || !isValidObjectId(conversationId)) return;
 
       setMessages((previous) =>
-        previous.map((message) =>
-          message.clientMsgId === clientMsgId
+        previous.map((m) =>
+          m.clientMsgId === failedMsg.clientMsgId
             ? {
-                ...message,
-                isOptimistic: false,
-                sendFailed: true,
-                sendError:
-                  error.response?.data?.message ||
-                  error.message ||
-                  "Message could not be sent. Please try again.",
+                ...m,
+                status: "sending",
+                isOptimistic: true,
+                sendFailed: false,
+                sendError: undefined,
               }
-            : message
+            : m
         )
       );
-    } finally {
-      sendingRef.current.delete(conversationId);
-    }
-  };
+
+      await dispatchMessageUpload({
+        conversationId,
+        clientMsgId: failedMsg.clientMsgId,
+        textToSend: failedMsg.text || "",
+        filesToSend: Array.isArray(failedMsg._retryFiles) ? failedMsg._retryFiles : [],
+        previewsToSend: [],
+        replyToId: getEntityId(failedMsg.replyTo) || null,
+        priorityToSend: failedMsg.priority || "standard",
+      });
+    },
+    [dispatchMessageUpload]
+  );
 
   // Direct contact selection
   const handleSelectContact = useCallback(
@@ -2030,11 +2284,11 @@ export default function ChatPage({ user }) {
     [myUserId]
   );
 
-  const handleToggleReaction = async (messageId, emoji) => {
+  const handleToggleReaction = useCallback(async (messageId, emoji) => {
     setActiveReactionPickerId(null);
 
     const targetId = String(messageId);
-    const originalMessage = messages.find(
+    const originalMessage = (messagesRef.current || []).find(
       (message) => getEntityId(message) === targetId
     );
 
@@ -2044,7 +2298,7 @@ export default function ChatPage({ user }) {
       ? [...originalMessage.reactions]
       : [];
 
-    const myId = getEntityId(user);
+    const myId = myUserIdRef.current || getEntityId(userRef.current);
     const nextReactions = [...previousReactions];
 
     const existingIndex = nextReactions.findIndex(
@@ -2098,10 +2352,10 @@ export default function ChatPage({ user }) {
         )
       );
     }
-  };
+  }, []);
 
   // Pin / unpin
-  const handleTogglePin = async (messageId) => {
+  const handleTogglePin = useCallback(async (messageId) => {
     setActiveActionMenuId(null);
 
     try {
@@ -2122,7 +2376,7 @@ export default function ChatPage({ user }) {
     } catch (error) {
       console.error("[CHAT] Pin update failed:", error);
     }
-  };
+  }, []);
 
   // Forward message
   const handleForwardMessage = async () => {
@@ -2146,11 +2400,11 @@ export default function ChatPage({ user }) {
   };
 
   // Delete message
-  const handleDeleteMessage = async (messageId, type = "me") => {
+  const handleDeleteMessage = useCallback(async (messageId, type = "me") => {
     setActiveActionMenuId(null);
 
     const targetId = String(messageId);
-    const originalMessage = messages.find(
+    const originalMessage = (messagesRef.current || []).find(
       (message) => getEntityId(message) === targetId
     );
 
@@ -2196,10 +2450,10 @@ export default function ChatPage({ user }) {
         return mergeMessages(previous, [originalMessage]);
       });
     }
-  };
+  }, []);
 
   // Delete conversation
-  const handleDeleteConversation = async (conversationId) => {
+  const handleDeleteConversation = useCallback(async (conversationId) => {
     if (
       !window.confirm(
         "Are you sure you want to delete this chat history?"
@@ -2209,7 +2463,7 @@ export default function ChatPage({ user }) {
     }
 
     const targetId = String(conversationId);
-    const previousConversation = conversations.find(
+    const previousConversation = (conversationsRef.current || []).find(
       (conversation) => getEntityId(conversation) === targetId
     );
 
@@ -2254,10 +2508,10 @@ export default function ChatPage({ user }) {
         setActiveConversation(previousConversation);
       }
     }
-  };
+  }, []);
 
   // Download attachment
-  const handleDownloadAttachment = async (
+  const handleDownloadAttachment = useCallback(async (
     messageId,
     attachmentIndex,
     originalName
@@ -2289,7 +2543,7 @@ export default function ChatPage({ user }) {
         }, 1000);
       }
     }
-  };
+  }, []);
 
   const activeOtherParticipant = useMemo(() => {
     if (!activeConversation || activeConversation.isGroup) {
@@ -2359,20 +2613,84 @@ export default function ChatPage({ user }) {
     [messages]
   );
 
+  const activeConvId = getEntityId(activeConversation);
+
+  const activeTypingUsers = useMemo(
+    () => (activeConvId ? typingUsersByConv.get(activeConvId) || EMPTY_MAP : EMPTY_MAP),
+    [typingUsersByConv, activeConvId]
+  );
+
+  const headerTypingLabel = useMemo(() => {
+    if (!activeTypingUsers || activeTypingUsers.size === 0) return "";
+    const otherIds = Array.from(activeTypingUsers.keys()).filter(
+      (id) => id && id !== myUserId
+    );
+    if (!otherIds.length) return "";
+    if (!activeConversation?.isGroup) return "typing...";
+    const firstName = getDisplayName(otherIds[0], workspaceUsersMap);
+    if (otherIds.length === 1) {
+      return firstName ? `${firstName} is typing...` : "typing...";
+    }
+    return `${otherIds.length} people typing...`;
+  }, [activeTypingUsers, myUserId, activeConversation?.isGroup, workspaceUsersMap]);
+
+  const activeGroupMembers = useMemo(
+    () =>
+      Array.isArray(activeConversation?.participants)
+        ? activeConversation.participants
+        : EMPTY_ARRAY,
+    [activeConversation?.participants]
+  );
+
+  const handleOpenGroupModal = useCallback(() => {
+    setIsGroupModalOpen(true);
+  }, []);
+
+  const handleReplyMessage = useCallback((message) => {
+    setReplyingTo(message);
+    textareaRef.current?.focus();
+  }, []);
+
+  const handleStartEditMessage = useCallback((message) => {
+    setEditingMessage(message);
+    setComposerText(message.text || "");
+    textareaRef.current?.focus();
+  }, []);
+
+  const handleForwardOpen = useCallback((message) => {
+    setForwardModalMsg(message);
+    setForwardSelectedConvs([]);
+  }, []);
+
+  const handleNearBottomChange = useCallback((nearBottom) => {
+    isNearBottomRef.current = nearBottom;
+    if (nearBottom) {
+      setNewMessagesBelow(0);
+    }
+  }, []);
+
+  const handleJumpToBottom = useCallback(() => {
+    isNearBottomRef.current = true;
+    setNewMessagesBelow(0);
+    scrollToBottom("smooth");
+  }, [scrollToBottom]);
+
   return (
     <div
       onClick={requestNotificationPermission}
-      className="flex h-[calc(100vh-120px)] max-h-[calc(100vh-120px)] w-full overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm font-sans"
+      className="flex h-[calc(100dvh-108px)] max-h-[calc(100dvh-108px)] sm:h-[calc(100dvh-128px)] sm:max-h-[calc(100dvh-128px)] lg:h-[calc(100dvh-144px)] lg:max-h-[calc(100dvh-144px)] w-full overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm font-sans"
     >
       <ChatSidebar
         conversations={conversations}
         workspaceUsers={workspaceUsers}
         activeConversation={activeConversation}
+        hasActiveConversation={Boolean(activeConversation)}
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
         onlineUserIds={onlineUserIds}
+        typingUsersByConv={typingUsersByConv}
         workspaceUsersMap={workspaceUsersMap}
         user={user}
         formatMessageTime={formatMessageTime}
@@ -2385,7 +2703,11 @@ export default function ChatPage({ user }) {
         onReorderChats={handleReorderChats}
       />
 
-      <div className="flex h-full flex-1 flex-col overflow-hidden bg-white">
+      <div
+        className={`${
+          activeConversation ? "flex" : "hidden md:flex"
+        } h-full min-w-0 flex-1 flex-col overflow-hidden bg-white`}
+      >
         {activeConversation ? (
           <>
             <ChatHeader
@@ -2393,9 +2715,12 @@ export default function ChatPage({ user }) {
               activeOtherParticipant={activeOtherParticipant}
               isOtherOnline={isOtherOnline}
               activeChatTitle={activeChatTitle}
+              typingLabel={headerTypingLabel}
+              socketConnected={socketConnected}
               getUserInitials={getUserInitials}
               workspaceUsersMap={workspaceUsersMap}
-              onOpenGroupModal={() => setIsGroupModalOpen(true)}
+              onBack={handleBackToList}
+              onOpenGroupModal={handleOpenGroupModal}
               onOpenGroupInfo={handleOpenGroupInfo}
               onDeleteConversation={handleDeleteConversation}
               onLeaveGroup={handleLeaveGroup}
@@ -2415,7 +2740,7 @@ export default function ChatPage({ user }) {
               serverBaseUrl={serverBaseUrl}
               highlightedMsgId={highlightedMsgId}
               pinnedMessages={pinnedMessages}
-              typingUsers={typingUsers}
+              typingUsers={activeTypingUsers}
               activeReactionPickerId={activeReactionPickerId}
               setActiveReactionPickerId={setActiveReactionPickerId}
               activeActionMenuId={activeActionMenuId}
@@ -2423,6 +2748,13 @@ export default function ChatPage({ user }) {
               quickEmojis={QUICK_EMOJIS}
               emojiPalette={EMOJI_PALETTE}
               messagesScrollRef={messagesScrollRef}
+              hasMoreMessages={hasMoreMessages}
+              loadingOlderMessages={loadingOlderMessages}
+              newMessagesBelow={newMessagesBelow}
+              onLoadOlderMessages={handleLoadOlderMessages}
+              onNearBottomChange={handleNearBottomChange}
+              onJumpToBottom={handleJumpToBottom}
+              onRetryMessage={handleRetryMessage}
               isSelfUser={isSelfUser}
               getDisplayName={getDisplayName}
               getUserInitials={getUserInitials}
@@ -2430,19 +2762,9 @@ export default function ChatPage({ user }) {
               formatMessageDateHeader={formatMessageDateHeader}
               formatFileSize={formatFileSize}
               scrollToMessage={scrollToMessage}
-              onReply={(message) => {
-                setReplyingTo(message);
-                textareaRef.current?.focus();
-              }}
-              onStartEdit={(message) => {
-                setEditingMessage(message);
-                setComposerText(message.text || "");
-                textareaRef.current?.focus();
-              }}
-              onForward={(message) => {
-                setForwardModalMsg(message);
-                setForwardSelectedConvs([]);
-              }}
+              onReply={handleReplyMessage}
+              onStartEdit={handleStartEditMessage}
+              onForward={handleForwardOpen}
               onToggleReaction={handleToggleReaction}
               onTogglePin={handleTogglePin}
               onDeleteMessage={handleDeleteMessage}
@@ -2453,6 +2775,8 @@ export default function ChatPage({ user }) {
               composerText={composerText}
               setComposerText={setComposerText}
               selectedFiles={selectedFiles}
+              filePreviews={filePreviews}
+              formatFileSize={formatFileSize}
               replyingTo={replyingTo}
               setReplyingTo={setReplyingTo}
               editingMessage={editingMessage}
@@ -2466,11 +2790,12 @@ export default function ChatPage({ user }) {
               getDisplayName={getDisplayName}
               onSendMessage={handleSendMessage}
               onFilesSelected={handleFilesSelected}
+              onFilesDropped={handleFilesDropped}
               onRemoveFile={removeFile}
               emitTyping={emitTyping}
               priority={messagePriority}
               setPriority={setMessagePriority}
-              groupMembers={activeConversation?.participants || []}
+              groupMembers={activeGroupMembers}
             />
           </>
         ) : (

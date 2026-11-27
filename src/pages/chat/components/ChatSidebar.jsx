@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from "react";
+import React, { memo, useState, useMemo, useCallback } from "react";
 import { Search, X, Users, Trash2, Pin } from "lucide-react";
 
 const EMPTY_ARRAY = [];
@@ -25,15 +25,188 @@ const normalizeDate = (value) => {
 const normalizeText = (value) =>
   String(value || "").trim().toLowerCase();
 
-export default function ChatSidebar({
+const ConversationRow = memo(function ConversationRow({
+  conversation,
+  conversationId,
+  selected,
+  isPinned,
+  group,
+  title,
+  initials,
+  presence,
+  preview,
+  timeLabel,
+  lastSenderPrefix,
+  typingText,
+  unreadCount,
+  isDragging,
+  isDragOver,
+  onSelectConversation,
+  onTogglePinConversation,
+  onDeleteConversation,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
+}) {
+  return (
+    <div
+      draggable
+      onDragStart={(e) => onDragStart(e, conversationId)}
+      onDragOver={(e) => onDragOver(e, conversationId)}
+      onDragLeave={(e) => onDragLeave(e, conversationId)}
+      onDrop={(e) => onDrop(e, conversationId, isPinned ? "pinned" : "recent")}
+      onDragEnd={onDragEnd}
+      className={`group relative flex items-center gap-3 rounded-xl border p-2.5 transition cursor-grab active:cursor-grabbing select-none ${
+        isDragging ? "opacity-60 scale-[0.98]" : ""
+      } ${
+        isDragOver ? "border-t-2 border-blue-500 shadow-sm" : ""
+      } ${
+        selected
+          ? "border-[#5B5FC7] bg-[#5B5FC7] text-white shadow-xs"
+          : "border-transparent bg-white/40 text-gray-800 hover:bg-gray-200/60"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => onSelectConversation?.(conversation)}
+        aria-pressed={selected}
+        aria-label={`Open chat with ${title}`}
+        className="flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
+      >
+        <div className="relative shrink-0">
+          <div
+            className={`flex h-10 w-10 items-center justify-center rounded-xl text-xs font-bold shadow-xs ${
+              selected
+                ? "bg-white text-[#5B5FC7]"
+                : group
+                  ? "bg-purple-100 text-purple-700"
+                  : "bg-indigo-100 text-indigo-700"
+            }`}
+          >
+            {group ? <Users size={16} /> : initials}
+          </div>
+
+          {!group && (
+            <span
+              className={`absolute bottom-0 right-0 ${presence.color}`}
+              title={presence.title}
+            />
+          )}
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-1">
+            <h4 className="flex min-w-0 items-center gap-1 truncate text-xs font-bold leading-tight">
+              <span className="truncate">{title}</span>
+
+              {group && (
+                <span
+                  className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold ${
+                    selected
+                      ? "bg-white/20 text-white"
+                      : "bg-purple-50 text-purple-700"
+                  }`}
+                >
+                  Group
+                </span>
+              )}
+            </h4>
+
+            <span
+              className={`ml-1 shrink-0 text-[10px] font-medium ${
+                selected
+                  ? "text-indigo-100"
+                  : "text-gray-400"
+              }`}
+            >
+              {timeLabel}
+            </span>
+          </div>
+
+          <div className="mt-0.5 flex items-center justify-between gap-1">
+            {typingText ? (
+              <p
+                className={`truncate text-xs font-semibold leading-snug ${
+                  selected ? "text-indigo-100" : "text-[#5B5FC7]"
+                }`}
+              >
+                {typingText}
+              </p>
+            ) : (
+              <p
+                className={`truncate text-xs leading-snug ${
+                  selected
+                    ? "text-indigo-100"
+                    : unreadCount > 0
+                      ? "font-semibold text-gray-800"
+                      : "text-gray-500"
+                }`}
+              >
+                {lastSenderPrefix}
+                {preview}
+              </p>
+            )}
+
+            {unreadCount > 0 && !selected && (
+              <span className="ml-1.5 flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#5B5FC7] px-1.5 text-[10px] font-bold text-white shadow-xs">
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </span>
+            )}
+          </div>
+        </div>
+      </button>
+
+      <div className="flex items-center gap-0.5 shrink-0 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+        <button
+          type="button"
+          onClick={() => onTogglePinConversation?.(conversationId)}
+          className={`rounded-lg p-1 hover:bg-black/10 transition ${
+            selected
+              ? "text-white"
+              : isPinned
+                ? "text-amber-500"
+                : "text-gray-400 hover:text-gray-700"
+          }`}
+          title={isPinned ? "Unpin chat" : "Pin chat"}
+          aria-label={isPinned ? "Unpin chat" : "Pin chat"}
+        >
+          <Pin
+            size={13}
+            className={`rotate-45 ${isPinned ? "fill-amber-500" : ""}`}
+          />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onDeleteConversation?.(conversationId)}
+          className={`rounded-lg p-1 hover:bg-black/10 transition ${
+            selected
+              ? "text-white"
+              : "text-gray-400 hover:text-red-600"
+          }`}
+          title="Delete chat"
+          aria-label={`Delete chat with ${title}`}
+        >
+          <Trash2 size={13} />
+        </button>
+      </div>
+    </div>
+  );
+});
+
+function ChatSidebar({
   conversations = EMPTY_ARRAY,
   workspaceUsers = EMPTY_ARRAY,
   activeConversation,
+  hasActiveConversation = false,
   activeTab = "all",
   setActiveTab,
   searchQuery = "",
   setSearchQuery,
   onlineUserIds = EMPTY_SET,
+  typingUsersByConv = EMPTY_MAP,
   workspaceUsersMap = EMPTY_MAP,
   user,
   formatMessageTime,
@@ -347,18 +520,6 @@ export default function ChatSidebar({
 
   const sortedConversations = useMemo(() => {
     return [...safeConversations].sort((a, b) => {
-      const aId = getId(a);
-      const bId = getId(b);
-
-      const aIndex = customChatOrder.indexOf(aId);
-      const bIndex = customChatOrder.indexOf(bId);
-
-      if (aIndex !== -1 && bIndex !== -1) {
-        return aIndex - bIndex;
-      }
-      if (aIndex !== -1) return -1;
-      if (bIndex !== -1) return 1;
-
       const aTime = normalizeDate(
         a?.lastMessageAt || a?.updatedAt || a?.createdAt
       );
@@ -367,7 +528,19 @@ export default function ChatSidebar({
         b?.lastMessageAt || b?.updatedAt || b?.createdAt
       );
 
-      return bTime - aTime;
+      if (bTime !== aTime) {
+        return bTime - aTime;
+      }
+
+      const aId = getId(a);
+      const bId = getId(b);
+      const aIndex = customChatOrder.indexOf(aId);
+      const bIndex = customChatOrder.indexOf(bId);
+
+      if (aIndex !== -1 && bIndex !== -1) return aIndex - bIndex;
+      if (aIndex !== -1) return -1;
+      if (bIndex !== -1) return 1;
+      return 0;
     });
   }, [safeConversations, customChatOrder]);
 
@@ -605,6 +778,35 @@ export default function ChatSidebar({
     setDragOverId(null);
   };
 
+  const getTypingPreview = useCallback(
+    (conversationId, isGroup) => {
+      const convTyping =
+        typingUsersByConv instanceof Map
+          ? typingUsersByConv.get(conversationId)
+          : typingUsersByConv?.[conversationId];
+
+      if (!convTyping) return "";
+
+      const typingIds =
+        convTyping instanceof Map
+          ? Array.from(convTyping.keys())
+          : convTyping instanceof Set || Array.isArray(convTyping)
+            ? Array.from(convTyping)
+            : Object.keys(convTyping);
+
+      const others = typingIds.filter((id) => id && id !== myId);
+      if (!others.length) return "";
+
+      if (!isGroup) return "typing...";
+      const firstName = getDisplayName(others[0]);
+      if (others.length === 1) {
+        return firstName ? `${firstName} is typing...` : "typing...";
+      }
+      return `${others.length} people typing...`;
+    },
+    [typingUsersByConv, myId, getDisplayName]
+  );
+
   const renderConversationItem = (conversation) => {
     const conversationId = getId(conversation);
 
@@ -644,168 +846,62 @@ export default function ChatSidebar({
           : "Start conversation");
 
     const lastSenderIsMe = isSelf(lastMessage?.sender);
+    const lastSenderPrefix =
+      lastMessage &&
+      lastSenderIsMe &&
+      !lastMessage.isDeletedForEveryone
+        ? "You: "
+        : "";
 
     const unreadCount = Math.max(
       0,
       Number(conversation.unreadCount || 0)
     );
 
-    const isDragging = draggedId === conversationId;
-    const isDragOver = dragOverId === conversationId;
+    const typingText = getTypingPreview(conversationId, group);
+    const timeLabel = getTime(
+      conversation.lastMessageAt || conversation.updatedAt
+    );
 
     return (
-      <div
+      <ConversationRow
         key={
           conversationId ||
           `${title}-${conversation.updatedAt || "chat"}`
         }
-        draggable
-        onDragStart={(e) => handleDragStart(e, conversationId)}
-        onDragOver={(e) => handleDragOver(e, conversationId)}
-        onDragLeave={(e) => handleDragLeave(e, conversationId)}
-        onDrop={(e) =>
-          handleDrop(e, conversationId, isPinned ? "pinned" : "recent")
-        }
+        conversation={conversation}
+        conversationId={conversationId}
+        selected={selected}
+        isPinned={isPinned}
+        group={group}
+        title={title}
+        initials={initials}
+        presence={presence}
+        preview={preview}
+        timeLabel={timeLabel}
+        lastSenderPrefix={lastSenderPrefix}
+        typingText={typingText}
+        unreadCount={unreadCount}
+        isDragging={draggedId === conversationId}
+        isDragOver={dragOverId === conversationId}
+        onSelectConversation={onSelectConversation}
+        onTogglePinConversation={onTogglePinConversation}
+        onDeleteConversation={onDeleteConversation}
+        onDragStart={handleDragStart}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
         onDragEnd={handleDragEnd}
-        className={`group relative flex items-center gap-3 rounded-xl border p-2.5 transition cursor-grab active:cursor-grabbing select-none ${
-          isDragging ? "opacity-60 scale-[0.98]" : ""
-        } ${
-          isDragOver ? "border-t-2 border-blue-500 shadow-sm" : ""
-        } ${
-          selected
-            ? "border-[#5B5FC7] bg-[#5B5FC7] text-white shadow-xs"
-            : "border-transparent bg-white/40 text-gray-800 hover:bg-gray-200/60"
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() =>
-            onSelectConversation?.(conversation)
-          }
-          aria-pressed={selected}
-          aria-label={`Open chat with ${title}`}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
-        >
-          <div className="relative shrink-0">
-            <div
-              className={`flex h-10 w-10 items-center justify-center rounded-xl text-xs font-bold shadow-xs ${
-                selected
-                  ? "bg-white text-[#5B5FC7]"
-                  : group
-                    ? "bg-purple-100 text-purple-700"
-                    : "bg-indigo-100 text-indigo-700"
-              }`}
-            >
-              {group ? <Users size={16} /> : initials}
-            </div>
-
-            {!group && (
-              <span
-                className={`absolute bottom-0 right-0 ${presence.color}`}
-                title={presence.title}
-              />
-            )}
-          </div>
-
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-1">
-              <h4 className="flex min-w-0 items-center gap-1 truncate text-xs font-bold leading-tight">
-                <span className="truncate">{title}</span>
-
-                {group && (
-                  <span
-                    className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold ${
-                      selected
-                        ? "bg-white/20 text-white"
-                        : "bg-purple-50 text-purple-700"
-                    }`}
-                  >
-                    Group
-                  </span>
-                )}
-              </h4>
-
-              <span
-                className={`ml-1 shrink-0 text-[10px] font-medium ${
-                  selected
-                    ? "text-indigo-100"
-                    : "text-gray-400"
-                }`}
-              >
-                {getTime(
-                  conversation.lastMessageAt ||
-                    conversation.updatedAt
-                )}
-              </span>
-            </div>
-
-            <div className="mt-0.5 flex items-center justify-between gap-1">
-              <p
-                className={`truncate text-xs leading-snug ${
-                  selected
-                    ? "text-indigo-100"
-                    : "text-gray-500"
-                }`}
-              >
-                {lastMessage &&
-                lastSenderIsMe &&
-                !lastMessage.isDeletedForEveryone
-                  ? "You: "
-                  : ""}
-                {preview}
-              </p>
-
-              {unreadCount > 0 && !selected && (
-                <span className="ml-1.5 flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#5B5FC7] px-1.5 text-[10px] font-bold text-white shadow-xs">
-                  {unreadCount > 99 ? "99+" : unreadCount}
-                </span>
-              )}
-            </div>
-          </div>
-        </button>
-
-        <div className="flex items-center gap-0.5 shrink-0 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
-          <button
-            type="button"
-            onClick={() => onTogglePinConversation?.(conversationId)}
-            className={`rounded-lg p-1 hover:bg-black/10 transition ${
-              selected
-                ? "text-white"
-                : isPinned
-                  ? "text-amber-500"
-                  : "text-gray-400 hover:text-gray-700"
-            }`}
-            title={isPinned ? "Unpin chat" : "Pin chat"}
-            aria-label={isPinned ? "Unpin chat" : "Pin chat"}
-          >
-            <Pin
-              size={13}
-              className={`rotate-45 ${isPinned ? "fill-amber-500" : ""}`}
-            />
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              onDeleteConversation?.(conversationId)
-            }
-            className={`rounded-lg p-1 hover:bg-black/10 transition ${
-              selected
-                ? "text-white"
-                : "text-gray-400 hover:text-red-600"
-            }`}
-            title="Delete chat"
-            aria-label={`Delete chat with ${title}`}
-          >
-            <Trash2 size={13} />
-          </button>
-        </div>
-      </div>
+      />
     );
   };
 
   return (
-    <aside className="flex h-full min-h-0 w-80 shrink-0 flex-col overflow-hidden border-r border-gray-200 bg-[#F5F6F8] sm:w-88">
+    <aside
+      className={`${
+        hasActiveConversation ? "hidden md:flex" : "flex"
+      } h-full min-h-0 w-full md:w-80 lg:w-88 shrink-0 flex-col overflow-hidden border-r border-gray-200 bg-[#F5F6F8]`}
+    >
       <div className="shrink-0 border-b border-gray-200 bg-white p-3">
         <div className="flex items-center rounded-xl border border-transparent bg-[#F3F4F6] px-3 py-2 shadow-2xs transition focus-within:border-[#5B5FC7] focus-within:bg-white">
           <Search
@@ -972,3 +1068,5 @@ export default function ChatSidebar({
     </aside>
   );
 }
+
+export default memo(ChatSidebar);

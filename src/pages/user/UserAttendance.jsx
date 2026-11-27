@@ -56,105 +56,124 @@ const getWorkedMinutes = (record) => {
 const formatHours = (minutes) =>
   `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 
-const getCurrentLocation = () =>
+const hasValidCoords = (position) =>
+  Number.isFinite(position?.coords?.latitude) &&
+  Number.isFinite(position?.coords?.longitude);
+
+const getPosition = (options) =>
   new Promise((resolve, reject) => {
-    if (typeof navigator === "undefined" || !navigator.geolocation) {
-      resolve(EMPTY_COORDINATES);
-      return;
-    }
-
     let settled = false;
-    let watchId = null;
-    let timerId = null;
-
-    const cleanup = () => {
-      if (timerId) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
-      if (watchId !== null && navigator.geolocation.clearWatch) {
-        navigator.geolocation.clearWatch(watchId);
-        watchId = null;
-      }
-    };
-
-    const resolveCoords = (position) => {
+    const safetyTimer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      cleanup();
-      resolve({
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-      });
-    };
-
-    const resolveFallback = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(EMPTY_COORDINATES);
-    };
-
-    const rejectPermissionDenied = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(
-        new Error(
-          "Location permission denied. Allow location access in your browser and try again."
-        )
-      );
-    };
-
-    timerId = setTimeout(resolveFallback, 9000);
-
-    if (navigator.geolocation.watchPosition) {
-      try {
-        watchId = navigator.geolocation.watchPosition(
-          resolveCoords,
-          () => {},
-          {
-            enableHighAccuracy: false,
-            timeout: 8000,
-            maximumAge: 300000,
-          }
-        );
-      } catch {
-        // Ignore watchPosition errors
-      }
-    }
+      reject({ code: 3, message: "Location request timed out." });
+    }, (options.timeout || 4000) + 1000);
 
     navigator.geolocation.getCurrentPosition(
-      resolveCoords,
-      (error) => {
-        if (error?.code === 1) {
-          rejectPermissionDenied();
-          return;
-        }
-
-        navigator.geolocation.getCurrentPosition(
-          resolveCoords,
-          (fallbackError) => {
-            if (fallbackError?.code === 1) {
-              rejectPermissionDenied();
-              return;
-            }
-            resolveFallback();
-          },
-          {
-            enableHighAccuracy: false,
-            timeout: 7000,
-            maximumAge: 300000,
-          }
-        );
+      (position) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(safetyTimer);
+        resolve(position);
       },
-      {
-        enableHighAccuracy: true,
-        timeout: 6000,
-        maximumAge: 60000,
-      }
+      (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(safetyTimer);
+        reject(error);
+      },
+      options
     );
   });
+
+const getCurrentLocation = async () => {
+  if (typeof navigator === "undefined" || !navigator.geolocation) {
+    return EMPTY_COORDINATES;
+  }
+
+  try {
+    const position = await getPosition({
+      enableHighAccuracy: true,
+      timeout: 4000,
+      maximumAge: 30000,
+    });
+
+    if (hasValidCoords(position)) {
+      return {
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+      };
+    }
+  } catch (error) {
+    if (error?.code === 1) {
+      throw new Error(
+        "Location permission denied. Allow location access in your browser and try again."
+      );
+    }
+  }
+
+  try {
+    const fallbackPosition = await getPosition({
+      enableHighAccuracy: false,
+      timeout: 3000,
+      maximumAge: 300000,
+    });
+
+    if (hasValidCoords(fallbackPosition)) {
+      return {
+        latitude: fallbackPosition.coords.latitude,
+        longitude: fallbackPosition.coords.longitude,
+      };
+    }
+  } catch (fallbackError) {
+    if (fallbackError?.code === 1) {
+      throw new Error(
+        "Location permission denied. Allow location access in your browser and try again."
+      );
+    }
+  }
+
+  return EMPTY_COORDINATES;
+};
+
+const extractErrorMessage = (err, fallbackMessage) => {
+  const status = err?.response?.status;
+  const data = err?.response?.data;
+
+  if (typeof data?.message === "string" && data.message.trim()) {
+    return data.message.trim();
+  }
+
+  if (typeof data?.error === "string" && data.error.trim()) {
+    return data.error.trim();
+  }
+
+  if (typeof data === "string" && data.trim() && !/^\s*</.test(data)) {
+    return data.trim();
+  }
+
+  if (status === 403) {
+    return "You are not allowed to perform this attendance action.";
+  }
+
+  if (status === 409) {
+    return "Attendance for today has already been recorded.";
+  }
+
+  if (status === 400) {
+    return "Invalid attendance request. Please check your details and try again.";
+  }
+
+  if (status >= 500) {
+    return "Server error while processing attendance. Please try again.";
+  }
+
+  if (typeof err?.message === "string" && err.message.trim()) {
+    return err.message.trim();
+  }
+
+  return fallbackMessage;
+};
 
 const speakGreeting = (text) => {
   if (
@@ -255,14 +274,25 @@ export default function UserAttendance() {
         historyResult.status === "rejected"
       ) {
         setError(
-          todayResult.reason?.response?.data?.message ||
+          extractErrorMessage(
+            todayResult.reason,
             "Could not load attendance. Please try again."
+          )
         );
-      } else if (
-        todayResult.status === "rejected" ||
-        historyResult.status === "rejected"
-      ) {
-        setError("Some attendance information could not be loaded.");
+      } else if (todayResult.status === "rejected") {
+        setError(
+          extractErrorMessage(
+            todayResult.reason,
+            "Could not load today's attendance."
+          )
+        );
+      } else if (historyResult.status === "rejected") {
+        setError(
+          extractErrorMessage(
+            historyResult.reason,
+            "Could not load attendance history."
+          )
+        );
       }
     } finally {
       setLoading(false);
@@ -300,9 +330,7 @@ export default function UserAttendance() {
       await loadAttendance();
     } catch (err) {
       setError(
-        err.response?.data?.message ||
-          err.message ||
-          "Attendance action failed. Please try again."
+        extractErrorMessage(err, "Attendance action failed. Please try again.")
       );
     } finally {
       setActionLoading("");

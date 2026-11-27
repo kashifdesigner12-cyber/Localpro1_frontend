@@ -1,13 +1,16 @@
-import React, { useCallback, useEffect, useId, useRef } from "react";
-import { Users, UserPlus, MoreVertical, Trash2, X, LogOut, Bell } from "lucide-react";
+import React, { memo, useCallback, useEffect, useId, useRef } from "react";
+import { ArrowLeft, Users, UserPlus, MoreVertical, Trash2, X, LogOut, Bell } from "lucide-react";
 
-export default function ChatHeader({
+function ChatHeader({
   activeConversation,
   activeOtherParticipant,
   isOtherOnline,
   activeChatTitle,
+  typingLabel = "",
+  socketConnected = true,
   getUserInitials,
   workspaceUsersMap,
+  onBack,
   onOpenGroupModal,
   onOpenGroupInfo,
   onDeleteConversation,
@@ -125,69 +128,93 @@ export default function ChatHeader({
   const canOpenGroupInfo = isGroup && typeof onOpenGroupInfo === "function";
 
   return (
-    <header className="relative z-20 flex shrink-0 items-center justify-between border-b border-gray-200 bg-white px-4 py-3 shadow-2xs select-none sm:px-6">
-      <div
-        role={canOpenGroupInfo ? "button" : undefined}
-        tabIndex={canOpenGroupInfo ? 0 : undefined}
-        className={`flex min-w-0 items-center gap-3 ${
-          canOpenGroupInfo
-            ? "cursor-pointer rounded-xl p-1 -m-1 hover:bg-gray-50 transition"
-            : ""
-        }`}
-        onClick={canOpenGroupInfo ? onOpenGroupInfo : undefined}
-        onKeyDown={
-          canOpenGroupInfo
-            ? (e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onOpenGroupInfo();
-                }
-              }
-            : undefined
-        }
-        title={isGroup ? "Click to view group members" : undefined}
-      >
-        <div className="relative shrink-0">
-          <div
-            className={`flex h-10 w-10 items-center justify-center rounded-xl font-bold text-xs shadow-xs ${
-              isGroup
-                ? "bg-purple-100 text-purple-700"
-                : "bg-[#5B5FC7] text-white"
-            }`}
+    <header className="relative z-20 flex shrink-0 items-center justify-between border-b border-gray-200 bg-white px-3 py-3 shadow-2xs select-none sm:px-6">
+      <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+        {typeof onBack === "function" && (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back to conversations"
+            className="md:hidden -ml-1 rounded-lg p-2 text-gray-600 transition hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-[#5B5FC7]/30"
           >
-            {isGroup ? <Users size={18} /> : initials}
+            <ArrowLeft size={18} />
+          </button>
+        )}
+
+        <div
+          role={canOpenGroupInfo ? "button" : undefined}
+          tabIndex={canOpenGroupInfo ? 0 : undefined}
+          className={`flex min-w-0 items-center gap-3 ${
+            canOpenGroupInfo
+              ? "cursor-pointer rounded-xl p-1 -m-1 hover:bg-gray-50 transition"
+              : ""
+          }`}
+          onClick={canOpenGroupInfo ? onOpenGroupInfo : undefined}
+          onKeyDown={
+            canOpenGroupInfo
+              ? (e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onOpenGroupInfo();
+                  }
+                }
+              : undefined
+          }
+          title={isGroup ? "Click to view group members" : undefined}
+        >
+          <div className="relative shrink-0">
+            <div
+              className={`flex h-10 w-10 items-center justify-center rounded-xl font-bold text-xs shadow-xs ${
+                isGroup
+                  ? "bg-purple-100 text-purple-700"
+                  : "bg-[#5B5FC7] text-white"
+              }`}
+            >
+              {isGroup ? <Users size={18} /> : initials}
+            </div>
+
+            {!isGroup && presenceInfo && (
+              <span
+                className={`absolute bottom-0 right-0 ${presenceInfo.badgeClass}`}
+                title={presenceInfo.label}
+              />
+            )}
           </div>
 
-          {!isGroup && presenceInfo && (
-            <span
-              className={`absolute bottom-0 right-0 ${presenceInfo.badgeClass}`}
-              title={presenceInfo.label}
-            />
-          )}
-        </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h3 className="truncate text-sm font-bold leading-tight text-gray-900">
+                {title}
+              </h3>
+              {!socketConnected && (
+                <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700 border border-amber-200">
+                  Reconnecting…
+                </span>
+              )}
+            </div>
 
-        <div className="min-w-0">
-          <h3 className="truncate text-sm font-bold leading-tight text-gray-900">
-            {title}
-          </h3>
-
-          <p className="mt-0.5 truncate text-xs font-medium text-gray-500 flex items-center gap-1.5">
-            {isGroup ? (
-              `${participantCount} ${
-                participantCount === 1 ? "member" : "members"
-              } • View info`
-            ) : isOtherOnline ? (
-              <>
-                <span className="inline-block h-2 w-2 rounded-full bg-blue-500 shrink-0" />
-                <span className="text-blue-600 font-semibold">Active now</span>
-              </>
-            ) : (
-              <>
-                <span className="inline-block h-2 w-2 rounded-full bg-gray-300 shrink-0" />
-                <span>Offline</span>
-              </>
-            )}
-          </p>
+            <p className="mt-0.5 truncate text-xs font-medium text-gray-500 flex items-center gap-1.5">
+              {typingLabel ? (
+                <span className="text-[#5B5FC7] font-semibold truncate">
+                  {typingLabel}
+                </span>
+              ) : isGroup ? (
+                `${participantCount} ${
+                  participantCount === 1 ? "member" : "members"
+                } • View info`
+              ) : isOtherOnline ? (
+                <>
+                  <span className="inline-block h-2 w-2 rounded-full bg-blue-500 shrink-0" />
+                  <span className="text-blue-600 font-semibold">Active now</span>
+                </>
+              ) : (
+                <>
+                  <span className="inline-block h-2 w-2 rounded-full bg-gray-300 shrink-0" />
+                  <span>Offline</span>
+                </>
+              )}
+            </p>
+          </div>
         </div>
       </div>
 
@@ -316,3 +343,5 @@ export default function ChatHeader({
     </header>
   );
 }
+
+export default memo(ChatHeader);
