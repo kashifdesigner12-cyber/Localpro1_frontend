@@ -8,9 +8,7 @@ import {
   History,
   RefreshCw,
   CheckCircle2,
-  AlertCircle,
 } from "lucide-react";
-import PageHeader from "../../components/layout/PageHeader";
 import api from "../../services/api";
 
 const formatTime = (value) => {
@@ -53,6 +51,16 @@ const getWorkedMinutes = (record) => {
 const formatHours = (minutes) =>
   `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 
+const formatGeoError = (error) => {
+  const messages = {
+    1: "Location permission denied. Allow location access in your browser and try again.",
+    2: "Your location is currently unavailable. Please try again.",
+    3: "Location request timed out. Please try again.",
+  };
+
+  return new Error(messages[error?.code] || "Could not get your location.");
+};
+
 const getCurrentLocation = () =>
   new Promise((resolve, reject) => {
     if (!navigator.geolocation) {
@@ -60,28 +68,33 @@ const getCurrentLocation = () =>
       return;
     }
 
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        resolve({
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-        });
-      },
-      (error) => {
-        const messages = {
-          1: "Location permission denied. Allow location access in your browser and try again.",
-          2: "Your location is currently unavailable. Please try again.",
-          3: "Location request timed out. Please try again.",
-        };
+    const extractCoords = (position) => ({
+      latitude: position.coords.latitude,
+      longitude: position.coords.longitude,
+    });
 
-        reject(
-          new Error(messages[error.code] || "Could not get your location.")
+    navigator.geolocation.getCurrentPosition(
+      (position) => resolve(extractCoords(position)),
+      (error) => {
+        if (error?.code === 1) {
+          reject(formatGeoError(error));
+          return;
+        }
+
+        navigator.geolocation.getCurrentPosition(
+          (fallbackPosition) => resolve(extractCoords(fallbackPosition)),
+          (fallbackError) => reject(formatGeoError(fallbackError)),
+          {
+            enableHighAccuracy: false,
+            timeout: 15000,
+            maximumAge: 60000,
+          }
         );
       },
       {
         enableHighAccuracy: true,
-        timeout: 15000,
-        maximumAge: 0,
+        timeout: 8000,
+        maximumAge: 30000,
       }
     );
   });
