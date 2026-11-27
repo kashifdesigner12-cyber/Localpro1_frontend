@@ -11,6 +11,11 @@ import {
 } from "lucide-react";
 import api from "../../services/api";
 
+const EMPTY_COORDINATES = Object.freeze({
+  latitude: null,
+  longitude: null,
+});
+
 const formatTime = (value) => {
   if (!value) return "—";
   const date = new Date(value);
@@ -51,50 +56,102 @@ const getWorkedMinutes = (record) => {
 const formatHours = (minutes) =>
   `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 
-const formatGeoError = (error) => {
-  const messages = {
-    1: "Location permission denied. Allow location access in your browser and try again.",
-    2: "Your location is currently unavailable. Please try again.",
-    3: "Location request timed out. Please try again.",
-  };
-
-  return new Error(messages[error?.code] || "Could not get your location.");
-};
-
 const getCurrentLocation = () =>
   new Promise((resolve, reject) => {
-    if (!navigator.geolocation) {
-      reject(new Error("This browser does not support location access."));
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      resolve(EMPTY_COORDINATES);
       return;
     }
 
-    const extractCoords = (position) => ({
-      latitude: position.coords.latitude,
-      longitude: position.coords.longitude,
-    });
+    let settled = false;
+    let watchId = null;
+    let timerId = null;
+
+    const cleanup = () => {
+      if (timerId) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (watchId !== null && navigator.geolocation.clearWatch) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+    };
+
+    const resolveCoords = (position) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+      });
+    };
+
+    const resolveFallback = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(EMPTY_COORDINATES);
+    };
+
+    const rejectPermissionDenied = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(
+        new Error(
+          "Location permission denied. Allow location access in your browser and try again."
+        )
+      );
+    };
+
+    timerId = setTimeout(resolveFallback, 9000);
+
+    if (navigator.geolocation.watchPosition) {
+      try {
+        watchId = navigator.geolocation.watchPosition(
+          resolveCoords,
+          () => {},
+          {
+            enableHighAccuracy: false,
+            timeout: 8000,
+            maximumAge: 300000,
+          }
+        );
+      } catch {
+        // Ignore watchPosition errors
+      }
+    }
 
     navigator.geolocation.getCurrentPosition(
-      (position) => resolve(extractCoords(position)),
+      resolveCoords,
       (error) => {
         if (error?.code === 1) {
-          reject(formatGeoError(error));
+          rejectPermissionDenied();
           return;
         }
 
         navigator.geolocation.getCurrentPosition(
-          (fallbackPosition) => resolve(extractCoords(fallbackPosition)),
-          (fallbackError) => reject(formatGeoError(fallbackError)),
+          resolveCoords,
+          (fallbackError) => {
+            if (fallbackError?.code === 1) {
+              rejectPermissionDenied();
+              return;
+            }
+            resolveFallback();
+          },
           {
             enableHighAccuracy: false,
-            timeout: 15000,
-            maximumAge: 60000,
+            timeout: 7000,
+            maximumAge: 300000,
           }
         );
       },
       {
         enableHighAccuracy: true,
-        timeout: 8000,
-        maximumAge: 30000,
+        timeout: 6000,
+        maximumAge: 60000,
       }
     );
   });
