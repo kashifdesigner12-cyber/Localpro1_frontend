@@ -18,7 +18,6 @@ import {
   CalendarDays,
   AlertCircle,
 } from "lucide-react";
-import PageHeader from "../../components/layout/PageHeader";
 import api from "../../services/api";
 
 const emptyForm = {
@@ -177,10 +176,12 @@ export default function AdminUsers() {
     return users.filter((user) => {
       const username = String(user.username || user.name || "").toLowerCase();
       const department = String(user.department || "").toLowerCase();
-      const matchesSearch = !query || username.includes(query) || department.includes(query);
+      const matchesSearch =
+        !query || username.includes(query) || department.includes(query);
 
       const matchesRole = roleFilter === "All" || user.role === roleFilter;
-      const matchesStatus = statusFilter === "All" || user.status === statusFilter;
+      const matchesStatus =
+        statusFilter === "All" || user.status === statusFilter;
 
       return matchesSearch && matchesRole && matchesStatus;
     });
@@ -207,7 +208,7 @@ export default function AdminUsers() {
         color: "bg-amber-50 text-amber-600",
       },
     ],
-    [users],
+    [users]
   );
 
   function openCreateModal() {
@@ -274,9 +275,7 @@ export default function AdminUsers() {
       if (editingUser && updatedUser) {
         setUsers((current) =>
           current.map((item) =>
-            getUserId(item) === targetId
-              ? { ...item, ...updatedUser }
-              : item
+            getUserId(item) === targetId ? { ...item, ...updatedUser } : item
           )
         );
       }
@@ -288,7 +287,7 @@ export default function AdminUsers() {
         response.data?.message ||
           (editingUser
             ? "User updated successfully."
-            : "User created successfully."),
+            : "User created successfully.")
       );
 
       await loadUsers();
@@ -296,7 +295,7 @@ export default function AdminUsers() {
       setError(
         err.response?.data?.message ||
           err.message ||
-          (editingUser ? "Unable to update user." : "Unable to create user."),
+          (editingUser ? "Unable to update user." : "Unable to create user.")
       );
     } finally {
       setSaving(false);
@@ -318,8 +317,8 @@ export default function AdminUsers() {
         current.map((item) =>
           getUserId(item) === id
             ? { ...item, status: response.data?.user?.status || status }
-            : item,
-        ),
+            : item
+        )
       );
 
       setNotice(response.data?.message || "Account status updated.");
@@ -328,7 +327,7 @@ export default function AdminUsers() {
       setError(
         err.response?.data?.message ||
           err.message ||
-          "Unable to update account status.",
+          "Unable to update account status."
       );
     } finally {
       setUpdatingId("");
@@ -347,14 +346,14 @@ export default function AdminUsers() {
       const response = await api.delete(`/users/${id}`);
 
       setUsers((current) =>
-        current.filter((user) => getUserId(user) !== id),
+        current.filter((user) => getUserId(user) !== id)
       );
 
       setNotice(response.data?.message || "User deleted successfully.");
       setDeleteTarget(null);
     } catch (err) {
       setError(
-        err.response?.data?.message || err.message || "Unable to delete user.",
+        err.response?.data?.message || err.message || "Unable to delete user."
       );
     } finally {
       setDeletingId("");
@@ -383,7 +382,7 @@ export default function AdminUsers() {
         phone,
         createdAt,
         lastLoginAt,
-      }),
+      })
     );
 
     const blob = new Blob([JSON.stringify(data, null, 2)], {
@@ -401,7 +400,9 @@ export default function AdminUsers() {
   }
 
   const isEditingSelf = Boolean(
-    editingUser && currentUserId && String(getUserId(editingUser)) === currentUserId
+    editingUser &&
+      currentUserId &&
+      String(getUserId(editingUser)) === currentUserId
   );
 
   return (
